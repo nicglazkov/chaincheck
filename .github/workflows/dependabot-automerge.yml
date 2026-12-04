@@ -1,7 +1,9 @@
 name: dependabot-automerge
 
-# Keeps dependency updates hands-off: patch and minor bumps merge themselves
-# once CI passes. Major bumps stay open for a human look.
+# GitHub Actions bumps below a major version merge themselves once CI passes.
+# uv and Gradle bumps stay open for a human look: they put new third-party
+# code on main, and main later builds the signed APK and the TestFlight upload
+# with the release secrets. Major bumps of anything stay open too.
 
 on: pull_request
 
@@ -12,7 +14,9 @@ permissions:
 jobs:
   automerge:
     runs-on: ubuntu-24.04
-    if: github.actor == 'dependabot[bot]'
+    # The PR author, not whoever triggered this run: a person re-running the
+    # job on someone else's PR must not count as Dependabot.
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
     steps:
       - name: Fetch update metadata
         id: metadata
@@ -20,8 +24,10 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Enable auto-merge for patch and minor updates
-        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
+      - name: Enable auto-merge for minor and patch GitHub Actions updates
+        if: >-
+          steps.metadata.outputs.package-ecosystem == 'github_actions' &&
+          steps.metadata.outputs.update-type != 'version-update:semver-major'
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
