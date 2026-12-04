@@ -197,6 +197,7 @@ dependencies = [
     { name = "firebase-admin" },
     { name = "google-cloud-firestore" },
     { name = "httpx" },
+    { name = "opentelemetry-api" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "uvicorn" },
 ]
@@ -217,6 +218,7 @@ requires-dist = [
     { name = "firebase-admin", specifier = ">=6.5" },
     { name = "google-cloud-firestore", specifier = ">=2.28.1" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "opentelemetry-api", specifier = "<1.46" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
     { name = "respx", marker = "extra == 'dev'", specifier = ">=0.21" },
