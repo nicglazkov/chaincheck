@@ -6,16 +6,23 @@ allowance and a global daily budget. Only real model generations count; cache
 hits and stale-serves are free. When a ceiling is hit the brief degrades to
 the deterministic plain rendering, never an error.
 
-Counters are per-process. With N Cloud Run instances the effective ceiling is
-up to N times the configured value; keep maxScale in mind when tuning.
+The per-client counters are per-process. The global daily budget is too
+unless a ``shared_daily`` check is given: in production that is
+``FirestoreDailyBudget``, one counter per UTC day shared by every instance
+and kept across restarts, so a cold start or a second instance can't hand
+out a fresh day's allowance.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from collections import deque
 from collections.abc import Callable
+from datetime import UTC, datetime
+
+log = logging.getLogger(__name__)
 
 HOUR = 60.0 * 60.0
 DAY = 24.0 * HOUR
@@ -45,6 +52,7 @@ class SpendGuard:
         per_client_hourly: int | None = None,
         global_daily: int | None = None,
         clock: Callable[[], float] = time.monotonic,
+        shared_daily: Callable[[], bool] | None = None,
     ) -> None:
         if per_client_hourly is None:
             per_client_hourly = _int_env("BRIEF_CLIENT_HOURLY", 6)
@@ -53,6 +61,7 @@ class SpendGuard:
         self.per_client_hourly = per_client_hourly
         self.global_daily = global_daily
         self._clock = clock
+        self._shared_daily = shared_daily
         self._global: deque[float] = deque()
         self._clients: dict[str, deque[float]] = {}
 
@@ -87,6 +96,47 @@ class SpendGuard:
         self._prune(stamps, HOUR, now)
         if len(stamps) >= self.per_client_hourly:
             return False
+        if self._shared_daily is not None:
+            try:
+                ok = self._shared_daily()
+            except Exception:  # noqa: BLE001 - fail closed: no model call
+                log.warning("shared brief budget unavailable, serving plain brief")
+                ok = False
+            if not ok:
+                return False
         stamps.append(now)
         self._global.append(now)
         return True
+
+
+class FirestoreDailyBudget:
+    """Model generations per UTC day, shared by every instance.
+
+    A transaction on one document per day, the same pattern OutageWatch uses
+    for /explain. ``take`` is True and counts one when under ``limit``.
+    """
+
+    COLLECTION = "brief_budget"
+
+    def __init__(self, project_id: str | None, limit: int) -> None:
+        from google.cloud import firestore
+
+        self._firestore = firestore
+        self._db = firestore.Client(project=project_id)
+        self.limit = limit
+
+    def __call__(self) -> bool:
+        day = datetime.now(UTC).date().isoformat()
+        ref = self._db.collection(self.COLLECTION).document(day)
+        limit = self.limit
+
+        @self._firestore.transactional
+        def _take(tx) -> bool:
+            snap = ref.get(transaction=tx)
+            used = int((snap.to_dict() or {}).get("used", 0)) if snap.exists else 0
+            if used >= limit:
+                return False
+            tx.set(ref, {"used": used + 1, "updated_at": datetime.now(UTC).isoformat()})
+            return True
+
+        return _take(self._db.transaction())

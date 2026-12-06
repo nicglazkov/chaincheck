@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from chaincheck import __version__, rules
 from chaincheck.api import appcheck, security, serialize
 from chaincheck.brief import facts as brief_facts
+from chaincheck.brief.spendguard import FirestoreDailyBudget, SpendGuard, _int_env
 from chaincheck.brief.tripbrief import TripBriefer
 from chaincheck.feeds.nws import NwsSource
 from chaincheck.feeds.openmeteo import OpenMeteoSource
@@ -71,7 +72,18 @@ class AppState:
         else:
             self.subscriptions = InMemorySubscriptionStore()
         self.push_sender = build_sender()
-        self.briefer = TripBriefer()
+        if os.environ.get("SUBSCRIPTIONS_BACKEND", "memory") == "firestore":
+            # Production: the day's model budget lives in Firestore, so it
+            # holds across restarts and both instances.
+            guard = SpendGuard(
+                shared_daily=FirestoreDailyBudget(
+                    os.environ.get("GOOGLE_CLOUD_PROJECT"),
+                    _int_env("BRIEF_GLOBAL_DAILY", 300),
+                )
+            )
+            self.briefer = TripBriefer(guard=guard)
+        else:
+            self.briefer = TripBriefer()
 
 
 state: AppState | None = None
@@ -479,7 +491,14 @@ async def upsert_subscription(body: SubscriptionBody, request: Request) -> dict:
     corridor_ids = validate_corridors(body.corridor_ids)
     if not corridor_ids:
         raise HTTPException(422, "no valid corridor ids")
-    sub = await _state().subscriptions.upsert(body.token, corridor_ids)
+    st = _state()
+    # A token we haven't seen gets a free FCM dry run first, so made-up
+    # tokens never reach the subscription list. Known tokens skip it.
+    if await st.subscriptions.get(body.token) is None and not await st.push_sender.token_ok(
+        body.token
+    ):
+        raise HTTPException(422, "invalid token")
+    sub = await st.subscriptions.upsert(body.token, corridor_ids)
     return {"token": sub.token, "corridor_ids": sub.corridor_ids}
 
 
