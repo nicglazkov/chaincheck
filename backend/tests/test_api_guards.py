@@ -137,3 +137,37 @@ def test_appcheck_enforcement_blocks_protected_paths_without_token(client, monke
     assert r.status_code == 401
     # Reads stay open even under enforcement (web page / evals).
     assert client.get("/health").status_code == 200
+
+
+def test_new_token_fcm_rejects_is_not_stored(client):
+    """The Dec 6 outside test stored a made-up token. A token FCM calls dead
+    is now refused before it reaches the list; a known one isn't rechecked."""
+    sender = app_module.state.push_sender
+    asked = []
+
+    async def dead(token):
+        asked.append(token)
+        return False
+
+    sender.token_ok = dead
+    tok = "fMxx1a2b:APA91bH-_made-up-token"
+    r = client.put("/v1/subscriptions", json={"token": tok, "corridor_ids": ["i80"]})
+    assert r.status_code == 422 and asked == [tok]
+    assert client.post("/v1/subscriptions/query", json={"token": tok}).status_code == 404
+
+
+def test_known_token_skips_the_fcm_check(client):
+    sender = app_module.state.push_sender
+    tok = "fMxx1a2b:APA91bH-_real-token"
+    assert client.put(
+        "/v1/subscriptions", json={"token": tok, "corridor_ids": ["i80"]}
+    ).status_code == 200
+    asked = []
+
+    async def dead(token):
+        asked.append(token)
+        return False
+
+    sender.token_ok = dead
+    r = client.put("/v1/subscriptions", json={"token": tok, "corridor_ids": ["i80", "us50"]})
+    assert r.status_code == 200 and asked == []

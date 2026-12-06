@@ -122,3 +122,44 @@ async def test_cache_hit_is_free_after_budget_exhausted(monkeypatch):
     # Budget is now exhausted, but the cached brief still serves as AI.
     second = await briefer.narrate(facts, client="1.2.3.4")
     assert second.ai is True and calls["n"] == 1
+
+
+def test_shared_daily_budget_is_checked_and_can_refuse():
+    """The Dec 6 outside test: per-process counters reset on restart and
+    each instance had its own. A shared check now has the last word."""
+    clock = Clock()
+    taken = []
+
+    def shared():
+        taken.append(1)
+        return len(taken) <= 2
+
+    guard = SpendGuard(per_client_hourly=100, global_daily=100, clock=clock,
+                       shared_daily=shared)
+    assert guard.allow("1.1.1.1") and guard.allow("2.2.2.2")
+    assert not guard.allow("3.3.3.3")
+    # A refused generation doesn't use the caller's hourly allowance.
+    assert len(guard._clients["3.3.3.3"]) == 0
+
+
+def test_shared_budget_error_fails_closed():
+    def broken():
+        raise RuntimeError("firestore down")
+
+    guard = SpendGuard(per_client_hourly=5, global_daily=5, clock=Clock(),
+                       shared_daily=broken)
+    assert not guard.allow("1.1.1.1")
+
+
+def test_per_client_limit_still_applies_before_the_shared_budget():
+    calls = []
+
+    def shared():
+        calls.append(1)
+        return True
+
+    guard = SpendGuard(per_client_hourly=1, global_daily=100, clock=Clock(),
+                       shared_daily=shared)
+    assert guard.allow("1.1.1.1")
+    assert not guard.allow("1.1.1.1")
+    assert len(calls) == 1, "a caller over its own limit doesn't touch the shared count"

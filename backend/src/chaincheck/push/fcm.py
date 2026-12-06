@@ -39,6 +39,8 @@ class SendReport:
 class PushSender(Protocol):
     async def send(self, tokens: list[str], message: PushMessage) -> SendReport: ...
 
+    async def token_ok(self, token: str) -> bool: ...
+
 
 @dataclass
 class RecordingSender:
@@ -50,6 +52,9 @@ class RecordingSender:
         self.sent.extend((t, message) for t in tokens)
         logger.info("push (dry-run) to %d tokens: %s", len(tokens), message.title)
         return SendReport(sent=len(tokens))
+
+    async def token_ok(self, token: str) -> bool:
+        return True
 
 
 class FcmSender:
@@ -111,6 +116,37 @@ class FcmSender:
             return total
 
         return await asyncio.to_thread(_send)
+
+    async def token_ok(self, token: str) -> bool:
+        """Whether FCM would deliver to this token, asked with a dry run
+        (nothing reaches the device, and FCM doesn't charge for it).
+
+        A made-up token used to be stored and kept until a real push to its
+        corridor failed, so junk could pile up on quiet corridors. Only a
+        definite "this token is dead" refuses it; if FCM can't be reached the
+        token is accepted, as before, and the send-time pruning still runs.
+        """
+        from firebase_admin import exceptions, messaging
+
+        dead_types = (
+            messaging.UnregisteredError,
+            messaging.SenderIdMismatchError,
+            exceptions.InvalidArgumentError,
+        )
+
+        def _check() -> bool:
+            try:
+                messaging.send(
+                    messaging.Message(token=token, data={"kind": "check"}),
+                    dry_run=True,
+                )
+            except dead_types:
+                return False
+            except Exception as exc:  # noqa: BLE001 - can't tell, so accept
+                logger.warning("token check unavailable: %s", exc)
+            return True
+
+        return await asyncio.to_thread(_check)
 
 
 def build_sender() -> PushSender:
