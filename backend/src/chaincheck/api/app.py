@@ -112,6 +112,9 @@ app = FastAPI(
     docs_url="/docs" if _docs_on else None,
     redoc_url="/redoc" if _docs_on else None,
     openapi_url="/openapi.json" if _docs_on else None,
+    # Cloud Run terminates TLS, so Starlette sees http and its trailing-slash
+    # redirect would send clients to http://. No redirect, just a 404.
+    redirect_slashes=False,
 )
 
 # A generous global ceiling: real clients poll a handful of times a minute;

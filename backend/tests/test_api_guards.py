@@ -171,3 +171,10 @@ def test_known_token_skips_the_fcm_check(client):
     sender.token_ok = dead
     r = client.put("/v1/subscriptions", json={"token": tok, "corridor_ids": ["i80", "us50"]})
     assert r.status_code == 200 and asked == []
+
+
+def test_trailing_slash_is_a_404_not_a_redirect_to_http(client):
+    # Behind Cloud Run the app sees http, so a slash redirect would downgrade.
+    r = client.get("/health/", follow_redirects=False)
+    assert r.status_code == 404
+    assert "location" not in r.headers
